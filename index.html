@@ -1,0 +1,1089 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PALMVERB — Gesture-Controlled Voice Reverb</title>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+<style>
+  /* ─── Design Tokens ─────────────────────────────────────── */
+  :root {
+    --void:        #060810;
+    --deep:        #0b0f1e;
+    --surface:     rgba(255,255,255,0.04);
+    --border:      rgba(255,255,255,0.08);
+    --teal:        #00e8cc;
+    --teal-dim:    rgba(0,232,204,0.15);
+    --violet:      #a855f7;
+    --violet-dim:  rgba(168,85,247,0.15);
+    --red:         #ff4060;
+    --white:       #e8edf5;
+    --muted:       rgba(232,237,245,0.4);
+    --font-display: 'Orbitron', monospace;
+    --font-body:    'DM Mono', monospace;
+  }
+
+  @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=DM+Mono:wght@300;400;500&display=swap');
+
+  /* ─── Reset ─────────────────────────────────────────────── */
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html { height: 100%; }
+
+  body {
+    min-height: 100%;
+    background: var(--void);
+    color: var(--white);
+    font-family: var(--font-body);
+    overflow-x: hidden;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  /* ─── Ambient Background ─────────────────────────────────── */
+  .bg-plasma {
+    position: fixed; inset: 0; z-index: 0; pointer-events: none;
+    background:
+      radial-gradient(ellipse 60% 50% at 15% 20%, rgba(0,232,204,0.07) 0%, transparent 70%),
+      radial-gradient(ellipse 50% 60% at 85% 75%, rgba(168,85,247,0.08) 0%, transparent 70%),
+      radial-gradient(ellipse 40% 40% at 50% 50%, rgba(0,22,44,0.9) 0%, transparent 100%);
+  }
+
+  .bg-grid {
+    position: fixed; inset: 0; z-index: 0; pointer-events: none;
+    background-image:
+      linear-gradient(rgba(0,232,204,0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(0,232,204,0.03) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(ellipse 80% 80% at 50% 50%, black 0%, transparent 100%);
+  }
+
+  /* ─── Layout ─────────────────────────────────────────────── */
+  .app {
+    position: relative; z-index: 1;
+    width: 100%; max-width: 1100px;
+    padding: 32px 24px 48px;
+    display: flex; flex-direction: column; align-items: center; gap: 32px;
+  }
+
+  /* ─── Header ─────────────────────────────────────────────── */
+  header {
+    text-align: center;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+
+  .wordmark {
+    font-family: var(--font-display);
+    font-weight: 900;
+    font-size: clamp(2rem, 6vw, 3.6rem);
+    letter-spacing: 0.15em;
+    background: linear-gradient(135deg, var(--teal) 0%, #80ffee 40%, var(--violet) 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+    filter: drop-shadow(0 0 24px rgba(0,232,204,0.35));
+    animation: hue-drift 8s linear infinite;
+  }
+
+  @keyframes hue-drift {
+    0%, 100% { filter: drop-shadow(0 0 24px rgba(0,232,204,0.35)); }
+    50%       { filter: drop-shadow(0 0 28px rgba(168,85,247,0.45)); }
+  }
+
+  .tagline {
+    font-size: 0.75rem;
+    letter-spacing: 0.35em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  /* ─── Permission Gate ────────────────────────────────────── */
+  #gate {
+    display: flex; flex-direction: column; align-items: center; gap: 20px;
+    padding: 48px 32px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    backdrop-filter: blur(12px);
+    text-align: center;
+    max-width: 420px; width: 100%;
+  }
+
+  #gate h2 {
+    font-family: var(--font-display);
+    font-size: 1rem;
+    letter-spacing: 0.1em;
+    color: var(--teal);
+  }
+
+  #gate p {
+    font-size: 0.85rem;
+    color: var(--muted);
+    line-height: 1.7;
+  }
+
+  .btn-start {
+    font-family: var(--font-display);
+    font-size: 0.8rem;
+    letter-spacing: 0.18em;
+    padding: 14px 36px;
+    border: none;
+    border-radius: 50px;
+    background: linear-gradient(135deg, var(--teal), var(--violet));
+    color: var(--void);
+    font-weight: 700;
+    cursor: pointer;
+    transition: transform 0.2s, box-shadow 0.2s;
+    box-shadow: 0 0 32px rgba(0,232,204,0.3);
+  }
+
+  .btn-start:hover {
+    transform: translateY(-2px) scale(1.03);
+    box-shadow: 0 0 48px rgba(0,232,204,0.5);
+  }
+
+  .btn-start:active { transform: scale(0.98); }
+
+  /* ─── Main Stage ─────────────────────────────────────────── */
+  #main { display: none; width: 100%; flex-direction: column; align-items: center; gap: 28px; }
+  #main.visible { display: flex; }
+
+  /* ─── Top Row: Camera + Status ───────────────────────────── */
+  .top-row {
+    display: grid;
+    grid-template-columns: 1fr 300px;
+    gap: 24px;
+    width: 100%;
+    align-items: start;
+  }
+
+  @media (max-width: 700px) {
+    .top-row { grid-template-columns: 1fr; }
+  }
+
+  /* ─── Camera Panel ───────────────────────────────────────── */
+  .camera-panel {
+    position: relative;
+    border-radius: 16px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    background: #000;
+    aspect-ratio: 4/3;
+  }
+
+  #videoEl {
+    width: 100%; height: 100%;
+    object-fit: cover;
+    transform: scaleX(-1); /* mirror */
+    display: block;
+  }
+
+  #handCanvas {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    transform: scaleX(-1);
+  }
+
+  .cam-corner {
+    position: absolute;
+    width: 18px; height: 18px;
+    border-color: var(--teal);
+    border-style: solid;
+    opacity: 0.6;
+  }
+
+  .cam-corner.tl { top: 10px; left: 10px; border-width: 2px 0 0 2px; }
+  .cam-corner.tr { top: 10px; right: 10px; border-width: 2px 2px 0 0; }
+  .cam-corner.bl { bottom: 10px; left: 10px; border-width: 0 0 2px 2px; }
+  .cam-corner.br { bottom: 10px; right: 10px; border-width: 0 2px 2px 0; }
+
+  .cam-badge {
+    position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+    font-family: var(--font-display);
+    font-size: 0.6rem;
+    letter-spacing: 0.2em;
+    color: var(--teal);
+    background: rgba(0,0,0,0.6);
+    padding: 4px 12px;
+    border-radius: 100px;
+    border: 1px solid rgba(0,232,204,0.3);
+  }
+
+  /* ─── Status Panel ───────────────────────────────────────── */
+  .status-panel {
+    display: flex; flex-direction: column; gap: 16px;
+  }
+
+  .glass-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    backdrop-filter: blur(10px);
+    padding: 20px;
+  }
+
+  .status-row {
+    display: flex; flex-direction: column; gap: 12px;
+  }
+
+  .status-item {
+    display: flex; align-items: center; gap: 12px;
+  }
+
+  .dot {
+    width: 10px; height: 10px;
+    border-radius: 50%;
+    background: #333;
+    flex-shrink: 0;
+    transition: background 0.3s, box-shadow 0.3s;
+  }
+
+  .dot.active-mic  { background: var(--teal);   box-shadow: 0 0 10px var(--teal); }
+  .dot.active-verb { background: var(--violet);  box-shadow: 0 0 10px var(--violet); }
+  .dot.active-hand { background: #fbbf24;        box-shadow: 0 0 10px #fbbf24; }
+  .dot.on          { background: var(--teal);    box-shadow: 0 0 10px var(--teal); animation: pulse-dot 1.4s ease-in-out infinite; }
+
+  @keyframes pulse-dot {
+    0%, 100% { opacity: 1; }
+    50%       { opacity: 0.4; }
+  }
+
+  .status-label {
+    font-size: 0.72rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--muted);
+    flex: 1;
+  }
+
+  .status-value {
+    font-family: var(--font-display);
+    font-size: 0.65rem;
+    letter-spacing: 0.1em;
+  }
+
+  /* ─── Big Reverb Indicator ───────────────────────────────── */
+  .reverb-hero {
+    text-align: center;
+    padding: 24px 20px;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .reverb-ring {
+    width: 90px; height: 90px;
+    border-radius: 50%;
+    border: 2px solid var(--border);
+    display: flex; align-items: center; justify-content: center;
+    margin: 0 auto 12px;
+    position: relative;
+    transition: border-color 0.4s, box-shadow 0.4s;
+  }
+
+  .reverb-ring.active {
+    border-color: var(--violet);
+    box-shadow: 0 0 0 6px rgba(168,85,247,0.1), 0 0 40px rgba(168,85,247,0.35);
+    animation: ring-pulse 2s ease-in-out infinite;
+  }
+
+  @keyframes ring-pulse {
+    0%, 100% { box-shadow: 0 0 0 6px rgba(168,85,247,0.1), 0 0 40px rgba(168,85,247,0.35); }
+    50%       { box-shadow: 0 0 0 14px rgba(168,85,247,0.05), 0 0 60px rgba(168,85,247,0.5); }
+  }
+
+  .reverb-icon { font-size: 2rem; transition: transform 0.3s; }
+  .reverb-ring.active .reverb-icon { animation: icon-spin 3s linear infinite; }
+
+  @keyframes icon-spin {
+    0%   { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+  }
+
+  .reverb-label {
+    font-family: var(--font-display);
+    font-size: 0.7rem;
+    letter-spacing: 0.2em;
+    color: var(--muted);
+    transition: color 0.3s;
+  }
+
+  .reverb-label.active { color: var(--violet); }
+
+  /* ─── Gesture Hint ───────────────────────────────────────── */
+  .gesture-hint {
+    font-size: 0.72rem;
+    color: var(--muted);
+    line-height: 1.8;
+    text-align: center;
+    padding: 14px 16px;
+    border-top: 1px solid var(--border);
+  }
+
+  .gesture-hint span { color: var(--white); font-weight: 500; }
+
+  /* ─── Waveform ───────────────────────────────────────────── */
+  .wave-panel {
+    width: 100%;
+  }
+
+  .wave-label {
+    font-family: var(--font-display);
+    font-size: 0.6rem;
+    letter-spacing: 0.25em;
+    color: var(--muted);
+    margin-bottom: 10px;
+    text-transform: uppercase;
+  }
+
+  #waveCanvas {
+    width: 100%;
+    height: 80px;
+    border-radius: 12px;
+    background: rgba(0,0,0,0.3);
+    border: 1px solid var(--border);
+    display: block;
+  }
+
+  /* ─── Reverb Controls ────────────────────────────────────── */
+  .controls-panel {
+    width: 100%;
+  }
+
+  .controls-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 16px;
+    margin-top: 14px;
+  }
+
+  @media (max-width: 500px) {
+    .controls-grid { grid-template-columns: 1fr; }
+  }
+
+  .control-item { display: flex; flex-direction: column; gap: 8px; }
+
+  .ctrl-label {
+    font-size: 0.68rem;
+    letter-spacing: 0.15em;
+    color: var(--muted);
+    text-transform: uppercase;
+  }
+
+  .ctrl-value {
+    font-family: var(--font-display);
+    font-size: 0.8rem;
+    color: var(--teal);
+    min-width: 36px;
+    text-align: right;
+  }
+
+  .ctrl-row { display: flex; align-items: center; gap: 10px; }
+
+  input[type="range"] {
+    -webkit-appearance: none;
+    flex: 1;
+    height: 4px;
+    border-radius: 2px;
+    background: rgba(255,255,255,0.1);
+    outline: none;
+    cursor: pointer;
+    transition: background 0.3s;
+  }
+
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 14px; height: 14px;
+    border-radius: 50%;
+    background: var(--teal);
+    box-shadow: 0 0 8px var(--teal);
+    cursor: pointer;
+    transition: transform 0.2s, box-shadow 0.2s;
+  }
+
+  input[type="range"]::-webkit-slider-thumb:hover {
+    transform: scale(1.3);
+    box-shadow: 0 0 14px var(--teal);
+  }
+
+  /* ─── Section title ──────────────────────────────────────── */
+  .section-title {
+    font-family: var(--font-display);
+    font-size: 0.62rem;
+    letter-spacing: 0.3em;
+    color: var(--muted);
+    text-transform: uppercase;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 10px;
+    margin-bottom: 0;
+  }
+
+  /* ─── Instruction Banner ─────────────────────────────────── */
+  .instruction {
+    font-size: 0.82rem;
+    color: var(--muted);
+    text-align: center;
+    letter-spacing: 0.05em;
+    line-height: 1.7;
+  }
+
+  .instruction em {
+    font-style: normal;
+    color: var(--teal);
+    font-weight: 500;
+  }
+
+  .instruction b {
+    color: var(--violet);
+  }
+
+  /* ─── Error Toast ────────────────────────────────────────── */
+  #toast {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    background: rgba(255,64,96,0.15);
+    border: 1px solid rgba(255,64,96,0.4);
+    color: var(--red);
+    font-size: 0.78rem;
+    padding: 12px 24px;
+    border-radius: 8px;
+    backdrop-filter: blur(12px);
+    z-index: 1000;
+    opacity: 0; transition: opacity 0.3s;
+    pointer-events: none;
+  }
+
+  #toast.show { opacity: 1; }
+
+  /* ─── Hand overlay pulse ─────────────────────────────────── */
+  .hand-detected-flash {
+    position: absolute; inset: 0;
+    border-radius: 16px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.2s;
+    border: 2px solid var(--teal);
+  }
+
+  .hand-detected-flash.open  { border-color: var(--violet); opacity: 0.7; }
+  .hand-detected-flash.close { border-color: var(--teal);   opacity: 0.4; }
+</style>
+</head>
+<body>
+
+<div class="bg-plasma"></div>
+<div class="bg-grid"></div>
+
+<div class="app">
+
+  <header>
+    <div class="wordmark">PALMVERB</div>
+    <div class="tagline">Gesture · Controlled · Reverb</div>
+  </header>
+
+  <div id="gate">
+    <h2>INITIALIZE SYSTEM</h2>
+    <p>PALMVERB needs access to your <strong>microphone</strong> and <strong>camera</strong> to detect hand gestures and process your voice in real time.</p>
+    <button class="btn-start" id="startBtn">ACTIVATE</button>
+  </div>
+
+  <div id="main">
+
+    <div class="top-row">
+
+      <div class="camera-panel" id="cameraPanel">
+        <video id="videoEl" autoplay muted playsinline></video>
+        <canvas id="handCanvas"></canvas>
+        <div class="cam-corner tl"></div>
+        <div class="cam-corner tr"></div>
+        <div class="cam-corner bl"></div>
+        <div class="cam-corner br"></div>
+        <div class="cam-badge">LIVE GESTURE INPUT</div>
+        <div class="hand-detected-flash" id="handFlash"></div>
+      </div>
+
+      <div class="status-panel">
+
+        <div class="glass-card">
+          <div class="section-title">System Status</div>
+          <div style="height:14px"></div>
+          <div class="status-row">
+            <div class="status-item">
+              <div class="dot on" id="dotMic"></div>
+              <div class="status-label">Microphone</div>
+              <div class="status-value" id="valMic" style="color:var(--teal)">LIVE</div>
+            </div>
+            <div class="status-item">
+              <div class="dot" id="dotHand"></div>
+              <div class="status-label">Hand Detected</div>
+              <div class="status-value" id="valHand" style="color:var(--muted)">NONE</div>
+            </div>
+            <div class="status-item">
+              <div class="dot" id="dotGesture"></div>
+              <div class="status-label">Gesture</div>
+              <div class="status-value" id="valGesture" style="color:var(--muted)">—</div>
+            </div>
+            <div class="status-item">
+              <div class="dot" id="dotVerb"></div>
+              <div class="status-label">Reverb</div>
+              <div class="status-value" id="valVerb" style="color:var(--muted)">OFF</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="glass-card reverb-hero" id="reverbHeroCard">
+          <div class="reverb-ring" id="reverbRing">
+            <span class="reverb-icon">✦</span>
+          </div>
+          <div class="reverb-label" id="reverbLabel">REVERB INACTIVE</div>
+          <div class="gesture-hint">
+            <span>🤚 Open palm</span> → Enable reverb<br>
+            <span>✊ Close fist</span> → Raw voice
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <div class="glass-card wave-panel">
+      <div class="section-title">Audio Waveform</div>
+      <div style="height:12px"></div>
+      <canvas id="waveCanvas"></canvas>
+    </div>
+
+    <div class="glass-card controls-panel">
+      <div class="section-title">Reverb Parameters</div>
+      <div class="controls-grid">
+        <div class="control-item">
+          <div class="ctrl-label">Decay (s)</div>
+          <div class="ctrl-row">
+            <input type="range" id="sliderDecay" min="0.5" max="8" step="0.1" value="3">
+            <div class="ctrl-value" id="valDecay">3.0</div>
+          </div>
+        </div>
+        <div class="control-item">
+          <div class="ctrl-label">Pre-delay (ms)</div>
+          <div class="ctrl-row">
+            <input type="range" id="sliderPreDelay" min="0" max="100" step="1" value="20">
+            <div class="ctrl-value" id="valPreDelay">20</div>
+          </div>
+        </div>
+        <div class="control-item">
+          <div class="ctrl-label">Mix (%)</div>
+          <div class="ctrl-row">
+            <input type="range" id="sliderMix" min="0" max="100" step="1" value="30">
+            <div class="ctrl-value" id="valMix">30</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="instruction">
+      Point your <em>palm toward the camera</em> to activate reverb on your voice.<br>
+      <b>Close your fist</b> to return to natural sound. Zero latency gesture switching.<br>
+      <span style="color:var(--teal); font-size: 0.75rem;">🎧 Use headphones for the best singing experience and to prevent audio feedback loops.</span>
+    </div>
+
+  </div></div><div id="toast"></div>
+
+<video id="mpVideoEl" style="display:none" autoplay muted playsinline></video>
+
+<script>
+/* ═══════════════════════════════════════════════════════════
+   PALMVERB — Core System
+   ═══════════════════════════════════════════════════════════ */
+
+// ─── State ─────────────────────────────────────────────────
+const state = {
+  reverbActive: false,
+  handPresent:  false,
+  gesture:      'none',    // 'open' | 'closed' | 'none'
+  gestureBuffer: [],
+  BUFFER_SIZE:   6,
+};
+
+// ─── DOM References ─────────────────────────────────────────
+const $ = id => document.getElementById(id);
+const startBtn    = $('startBtn');
+const gate        = $('gate');
+const main        = $('main');
+const videoEl     = $('videoEl');
+const mpVideoEl   = $('mpVideoEl');
+const handCanvas  = $('handCanvas');
+const waveCanvas  = $('waveCanvas');
+const handFlash   = $('handFlash');
+const reverbRing  = $('reverbRing');
+const reverbLabel = $('reverbLabel');
+const dotHand     = $('dotHand');
+const dotGesture  = $('dotGesture');
+const dotVerb     = $('dotVerb');
+const valHand     = $('valHand');
+const valGesture  = $('valGesture');
+const valVerb     = $('valVerb');
+const toast       = $('toast');
+
+// ─── Audio System ────────────────────────────────────────────
+let audioCtx, micSource, analyser, dryGain, wetGain, convolver, delayNode, highPass, lowPass;
+
+/** Build impulse response (warm, eq-filtered vocal reverb tail) */
+function buildImpulse(decaySec) {
+  const sampleRate = audioCtx.sampleRate;
+  const length     = sampleRate * decaySec;
+  const impulse    = audioCtx.createBuffer(2, length, sampleRate);
+  
+  for (let ch = 0; ch < 2; ch++) {
+    const data = impulse.getChannelData(ch);
+    let filter = 0; // state for our noise smoother
+    
+    for (let i = 0; i < length; i++) {
+      // Generate noise and smooth it heavily so it sounds like a warm room, not static
+      let noise = (Math.random() * 2 - 1);
+      filter = filter + 0.1 * (noise - filter); 
+      
+      // True exponential decay curve sounds much more natural for reverb
+      let envelope = Math.exp(-4 * (i / length));
+      
+      data[i] = filter * envelope;
+    }
+  }
+  return impulse;
+}
+
+/** Rebuild impulse when decay changes */
+function refreshImpulse() {
+  const decay = parseFloat($('sliderDecay').value);
+  convolver.buffer = buildImpulse(decay);
+}
+
+/** Initialize audio graph:
+ * mic → analyser → dryGain ─────────────────────────────→ destination
+ * ↘ delayNode → highPass → convolver → lowPass → wetGain ──────↗
+ */
+async function initAudio(micStream) {
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+  micSource = audioCtx.createMediaStreamSource(micStream);
+  analyser  = audioCtx.createAnalyser();
+  analyser.fftSize = 1024;
+
+  dryGain  = audioCtx.createGain();
+  wetGain  = audioCtx.createGain();
+  delayNode = audioCtx.createDelay(0.15);
+  convolver = audioCtx.createConvolver();
+  convolver.normalize = true;
+  
+  // High-Pass: removes muddy low-end rumble
+  highPass = audioCtx.createBiquadFilter();
+  highPass.type = 'highpass';
+  highPass.frequency.value = 200; 
+
+  // Low-Pass: removes harsh, tinny sibilance ("S" splashing)
+  lowPass = audioCtx.createBiquadFilter();
+  lowPass.type = 'lowpass';
+  lowPass.frequency.value = 5000;
+
+  refreshImpulse();
+  setPreDelay();
+
+  // Start with reverb OFF
+  dryGain.gain.setValueAtTime(1, audioCtx.currentTime);
+  wetGain.gain.setValueAtTime(0, audioCtx.currentTime);
+
+  // Routing
+  micSource.connect(analyser);
+  analyser.connect(dryGain);
+  dryGain.connect(audioCtx.destination);
+
+  // Reverb Signal Chain
+  analyser.connect(delayNode);
+  delayNode.connect(highPass);
+  highPass.connect(convolver);
+  convolver.connect(lowPass);
+  lowPass.connect(wetGain);
+  wetGain.connect(audioCtx.destination);
+}
+
+/** Set pre-delay from slider (ms → seconds) */
+function setPreDelay() {
+  const ms = parseFloat($('sliderPreDelay').value);
+  if (delayNode) delayNode.delayTime.setValueAtTime(ms / 1000, audioCtx.currentTime);
+}
+
+/** Smoothly transition reverb ON/OFF */
+function setReverb(enabled) {
+  if (!audioCtx) return;
+  const mix = parseFloat($('sliderMix').value) / 100;
+  const now = audioCtx.currentTime;
+  const ramp = 0.08; // seconds for smooth crossfade
+
+  if (enabled) {
+    wetGain.gain.setTargetAtTime(mix, now, ramp);
+  } else {
+    wetGain.gain.setTargetAtTime(0, now, ramp * 0.6);
+  }
+
+  state.reverbActive = enabled;
+  updateReverbUI(enabled);
+}
+
+// ─── Waveform Visualizer ──────────────────────────────────────
+const waveCtx   = waveCanvas.getContext('2d');
+const dataArray = new Uint8Array(512);
+
+function drawWave() {
+  requestAnimationFrame(drawWave);
+
+  const W = waveCanvas.width;
+  const H = waveCanvas.height;
+
+  if (!analyser) {
+    waveCtx.clearRect(0, 0, W, H);
+    return;
+  }
+
+  analyser.getByteTimeDomainData(dataArray);
+
+  waveCtx.clearRect(0, 0, W, H);
+
+  const color = state.reverbActive ? '#a855f7' : '#00e8cc';
+  const glow  = state.reverbActive ? 'rgba(168,85,247,0.4)' : 'rgba(0,232,204,0.4)';
+
+  waveCtx.lineWidth  = 2;
+  waveCtx.strokeStyle = color;
+  waveCtx.shadowColor = glow;
+  waveCtx.shadowBlur  = 8;
+  waveCtx.beginPath();
+
+  const sliceW = W / dataArray.length;
+  let x = 0;
+  for (let i = 0; i < dataArray.length; i++) {
+    const v = dataArray[i] / 128.0;
+    const y = (v * H) / 2;
+    i === 0 ? waveCtx.moveTo(x, y) : waveCtx.lineTo(x, y);
+    x += sliceW;
+  }
+  waveCtx.lineTo(W, H / 2);
+  waveCtx.stroke();
+}
+
+function resizeWaveCanvas() {
+  waveCanvas.width  = waveCanvas.offsetWidth  * devicePixelRatio;
+  waveCanvas.height = waveCanvas.offsetHeight * devicePixelRatio;
+  waveCtx.scale(devicePixelRatio, devicePixelRatio);
+}
+
+// ─── Hand Landmark Canvas ─────────────────────────────────────
+const hCtx = handCanvas.getContext('2d');
+
+function resizeHandCanvas() {
+  handCanvas.width  = handCanvas.offsetWidth;
+  handCanvas.height = handCanvas.offsetHeight;
+}
+
+function drawHandLandmarks(landmarks, isOpen) {
+  const W = handCanvas.width;
+  const H = handCanvas.height;
+  hCtx.clearRect(0, 0, W, H);
+
+  if (!landmarks || landmarks.length === 0) return;
+
+  const color = isOpen ? '#a855f7' : '#00e8cc';
+  const glow  = isOpen ? 'rgba(168,85,247,0.6)' : 'rgba(0,232,204,0.6)';
+
+  // Connection pairs (MediaPipe hand skeleton)
+  const connections = [
+    [0,1],[1,2],[2,3],[3,4],
+    [0,5],[5,6],[6,7],[7,8],
+    [5,9],[9,10],[10,11],[11,12],
+    [9,13],[13,14],[14,15],[15,16],
+    [13,17],[17,18],[18,19],[19,20],
+    [0,17]
+  ];
+
+  hCtx.lineWidth    = 2;
+  hCtx.strokeStyle  = color;
+  hCtx.shadowColor  = glow;
+  hCtx.shadowBlur   = 10;
+  hCtx.globalAlpha  = 0.85;
+
+  connections.forEach(([a, b]) => {
+    hCtx.beginPath();
+    hCtx.moveTo(landmarks[a].x * W, landmarks[a].y * H);
+    hCtx.lineTo(landmarks[b].x * W, landmarks[b].y * H);
+    hCtx.stroke();
+  });
+
+  // Dots at joints
+  landmarks.forEach((lm, i) => {
+    const isFingerTip = [4, 8, 12, 16, 20].includes(i);
+    hCtx.beginPath();
+    hCtx.arc(lm.x * W, lm.y * H, isFingerTip ? 5 : 3, 0, Math.PI * 2);
+    hCtx.fillStyle = isFingerTip ? color : 'rgba(255,255,255,0.6)';
+    hCtx.shadowBlur = isFingerTip ? 12 : 4;
+    hCtx.fill();
+  });
+
+  hCtx.globalAlpha = 1;
+  hCtx.shadowBlur  = 0;
+}
+
+// ─── Gesture Classification ───────────────────────────────────
+
+/**
+ * Classify hand as open palm or closed fist.
+ * Strategy: measure if fingertips are extended by comparing
+ * tip y-coordinates vs their MCP (knuckle) y-coordinates.
+ * (In image space, y increases downward, wrist is at bottom.)
+ */
+function classifyGesture(landmarks) {
+  // Finger tip indices: [4=thumb, 8=index, 12=middle, 16=ring, 20=pinky]
+  // MCP (knuckle) indices for non-thumb: [5,9,13,17]
+  // For thumb: compare tip(4) x vs MCP(2) x
+
+  const tips = [8, 12, 16, 20];
+  const mcps = [6, 10, 14, 18];
+
+  let extendedCount = 0;
+
+  // Determine if hand is upright (wrist below fingers) or inverted
+  const wristY = landmarks[0].y;
+  const midMCP  = landmarks[9].y;
+  const handUp  = wristY > midMCP; // wrist lower in image = normal upright hand
+
+  for (let i = 0; i < tips.length; i++) {
+    const tipY = landmarks[tips[i]].y;
+    const mcpY = landmarks[mcps[i]].y;
+    // Extended if tip is above MCP (smaller y = higher on screen)
+    const extended = handUp ? tipY < mcpY : tipY > mcpY;
+    if (extended) extendedCount++;
+  }
+
+  // Thumb: compare tip.x vs IP joint (landmark 3) x; rough heuristic
+  const thumbExtended = Math.abs(landmarks[4].x - landmarks[2].x) > 0.04;
+  if (thumbExtended) extendedCount++;
+
+  // 3+ fingers extended → open palm
+  return extendedCount >= 3 ? 'open' : 'closed';
+}
+
+/** Debounced gesture: require N consistent readings in buffer */
+function smoothedGesture(raw) {
+  state.gestureBuffer.push(raw);
+  if (state.gestureBuffer.length > state.BUFFER_SIZE)
+    state.gestureBuffer.shift();
+
+  const openCount   = state.gestureBuffer.filter(g => g === 'open').length;
+  const closedCount = state.gestureBuffer.filter(g => g === 'closed').length;
+  const threshold   = Math.ceil(state.BUFFER_SIZE * 0.6);
+
+  if (openCount   >= threshold) return 'open';
+  if (closedCount >= threshold) return 'closed';
+  return state.gesture; // no change if uncertain
+}
+
+// ─── MediaPipe Setup ──────────────────────────────────────────
+function initMediaPipe() {
+  const hands = new Hands({
+    locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+  });
+
+  hands.setOptions({
+    maxNumHands:          1,
+    modelComplexity:      1,
+    minDetectionConfidence: 0.7,
+    minTrackingConfidence:  0.6,
+  });
+
+  hands.onResults(onHandResults);
+
+  const camera = new Camera(mpVideoEl, {
+    onFrame: async () => { await hands.send({ image: mpVideoEl }); },
+    width: 640, height: 480,
+    facingMode: 'user',
+  });
+
+  camera.start();
+}
+
+function onHandResults(results) {
+  const hasHand = results.multiHandLandmarks && results.multiHandLandmarks.length > 0;
+
+  if (hasHand) {
+    const landmarks = results.multiHandLandmarks[0];
+    const rawGesture = classifyGesture(landmarks);
+    const gesture    = smoothedGesture(rawGesture);
+
+    drawHandLandmarks(landmarks, gesture === 'open');
+
+    if (!state.handPresent) {
+      state.handPresent = true;
+      updateHandUI(true);
+    }
+
+    if (gesture !== state.gesture) {
+      state.gesture = gesture;
+      applyGesture(gesture);
+    }
+
+  } else {
+    hCtx.clearRect(0, 0, handCanvas.width, handCanvas.height);
+
+    if (state.handPresent) {
+      state.handPresent = false;
+      state.gestureBuffer = [];
+      state.gesture = 'none';
+      updateHandUI(false);
+      setReverb(false);
+    }
+  }
+}
+
+function applyGesture(gesture) {
+  if (gesture === 'open') {
+    setReverb(true);
+    handFlash.className = 'hand-detected-flash open';
+    setTimeout(() => { handFlash.className = 'hand-detected-flash'; }, 300);
+  } else if (gesture === 'closed') {
+    setReverb(false);
+    handFlash.className = 'hand-detected-flash close';
+    setTimeout(() => { handFlash.className = 'hand-detected-flash'; }, 200);
+  }
+
+  updateGestureUI(gesture);
+}
+
+// ─── UI Updates ───────────────────────────────────────────────
+function updateHandUI(present) {
+  if (present) {
+    dotHand.className = 'dot active-hand';
+    valHand.textContent = 'DETECTED';
+    valHand.style.color = '#fbbf24';
+  } else {
+    dotHand.className = 'dot';
+    valHand.textContent = 'NONE';
+    valHand.style.color = 'var(--muted)';
+    valGesture.textContent = '—';
+    valGesture.style.color = 'var(--muted)';
+    dotGesture.className = 'dot';
+  }
+}
+
+function updateGestureUI(gesture) {
+  if (gesture === 'open') {
+    dotGesture.className = 'dot active-verb';
+    valGesture.textContent = 'OPEN PALM';
+    valGesture.style.color = 'var(--violet)';
+  } else if (gesture === 'closed') {
+    dotGesture.className = 'dot active-hand';
+    valGesture.textContent = 'CLOSED FIST';
+    valGesture.style.color = '#fbbf24';
+  }
+}
+
+function updateReverbUI(active) {
+  if (active) {
+    dotVerb.className    = 'dot active-verb';
+    valVerb.textContent  = 'ACTIVE';
+    valVerb.style.color  = 'var(--violet)';
+    reverbRing.classList.add('active');
+    reverbLabel.classList.add('active');
+    reverbLabel.textContent = 'REVERB ACTIVE';
+  } else {
+    dotVerb.className    = 'dot';
+    valVerb.textContent  = 'OFF';
+    valVerb.style.color  = 'var(--muted)';
+    reverbRing.classList.remove('active');
+    reverbLabel.classList.remove('active');
+    reverbLabel.textContent = 'REVERB INACTIVE';
+  }
+}
+
+// ─── Slider bindings ──────────────────────────────────────────
+function initSliders() {
+  $('sliderDecay').addEventListener('input', e => {
+    $('valDecay').textContent = parseFloat(e.target.value).toFixed(1);
+    if (convolver) refreshImpulse();
+  });
+
+  $('sliderPreDelay').addEventListener('input', e => {
+    $('valPreDelay').textContent = e.target.value;
+    setPreDelay();
+  });
+
+  $('sliderMix').addEventListener('input', e => {
+    $('valMix').textContent = e.target.value;
+    // If reverb currently active, update wet gain immediately
+    if (state.reverbActive && wetGain) {
+      const mix = parseFloat(e.target.value) / 100;
+      wetGain.gain.setTargetAtTime(mix, audioCtx.currentTime, 0.05);
+    }
+  });
+}
+
+// ─── Toast ────────────────────────────────────────────────────
+function showToast(msg) {
+  toast.textContent = msg;
+  toast.classList.add('show');
+  setTimeout(() => toast.classList.remove('show'), 4000);
+}
+
+// ─── Start ────────────────────────────────────────────────────
+startBtn.addEventListener('click', async () => {
+  startBtn.disabled = true;
+  startBtn.textContent = 'INITIALIZING…';
+
+  try {
+    // Request mic + camera simultaneously
+    const [micStream, camStream] = await Promise.all([
+      navigator.mediaDevices.getUserMedia({ audio: true, video: false }),
+      navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: 640, height: 480 },
+        audio: false
+      })
+    ]);
+
+    // Show main UI
+    gate.style.display = 'none';
+    main.classList.add('visible');
+
+    // Attach camera to visible preview
+    videoEl.srcObject = camStream;
+    // Attach same stream to MediaPipe's hidden video
+    mpVideoEl.srcObject = camStream;
+
+    // Init audio
+    await initAudio(micStream);
+
+    // Init sliders
+    initSliders();
+
+    // Resize canvases
+    resizeWaveCanvas();
+    resizeHandCanvas();
+    window.addEventListener('resize', () => {
+      resizeWaveCanvas();
+      resizeHandCanvas();
+    });
+
+    // Start waveform
+    drawWave();
+
+    // Init MediaPipe (uses the camera stream internally via Camera util)
+    initMediaPipe();
+
+  } catch (err) {
+    startBtn.disabled = false;
+    startBtn.textContent = 'ACTIVATE';
+
+    if (err.name === 'NotAllowedError') {
+      showToast('⚠ Permission denied — please allow camera and microphone access.');
+    } else {
+      showToast('⚠ Error: ' + err.message);
+    }
+    console.error('Init error:', err);
+  }
+});
+</script>
+</body>
+</html>
